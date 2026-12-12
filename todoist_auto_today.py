@@ -12,6 +12,7 @@ Required Packages:
 
 import logging
 import os
+import time
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
 
@@ -21,15 +22,47 @@ API_BASE = "https://api.todoist.com/api/v1"
 TOKEN = os.environ.get("TODOIST_TOKEN")
 CURRENT_TIME_ZONE = os.environ.get("TZ", "America/New_York")
 
+MAX_RETRIES = 5
+RETRY_BACKOFF_BASE_SECONDS = 2
+
 if not TOKEN:
     raise SystemExit("Error: TODOIST_TOKEN environment variable is not set.")
 
 HEADERS = {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"}
 
 
+def request_with_retry(method: str, url: str, **kwargs) -> requests.Response:
+    """Issue a request, retrying with exponential backoff on 5xx responses or connection errors."""
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            resp = requests.request(method, url, **kwargs)
+        except requests.exceptions.ConnectionError as exc:
+            if attempt == MAX_RETRIES:
+                raise
+            delay = RETRY_BACKOFF_BASE_SECONDS ** attempt
+            logging.warning("Connection error on attempt %d/%d: %s. Retrying in %ds…", attempt, MAX_RETRIES, exc, delay)
+            time.sleep(delay)
+            continue
+
+        if resp.status_code >= 500 and attempt < MAX_RETRIES:
+            delay = RETRY_BACKOFF_BASE_SECONDS ** attempt
+            logging.warning(
+                "Server error %d on attempt %d/%d for %s. Retrying in %ds…",
+                resp.status_code, attempt, MAX_RETRIES, url, delay,
+            )
+            time.sleep(delay)
+            continue
+
+        return resp
+
+    raise RuntimeError("unreachable")  # loop always returns or raises
+
+
 def get_overdue_tasks_with_label(label: str) -> list[dict]:
     """Fetch all overdue tasks containing the given label ID."""
-    resp = requests.get(f"{API_BASE}/tasks/filter", headers=HEADERS, params={"query": f"@{label} & overdue"})
+    resp = request_with_retry(
+        "GET", f"{API_BASE}/tasks/filter", headers=HEADERS, params={"query": f"@{label} & overdue"}
+    )
     resp.raise_for_status()
     resp_dict = resp.json()
     if "results" in resp_dict:
@@ -48,7 +81,8 @@ def set_task_due_today(task: dict, today_date: date) -> None:
         'due': {'date': '2025-11-09', 'string': 'every day', 'lang': 'en', 'is_recurring': True},
         'url': 'https://app.todoist.com/app/task/9722671294', 'duration': None, 'deadline': None}
     """
-    post = requests.post(
+    post = request_with_retry(
+        "POST",
         f"{API_BASE}/tasks/{task['id']}",
         headers=HEADERS,
         json={
