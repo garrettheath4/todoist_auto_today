@@ -20,7 +20,7 @@ It’s designed to be lightweight enough to run automatically via **Cronicle**, 
 
 ## 🧰 Requirements
 
-*   Python 3.9+
+*   Python 3.11+
 *   A Todoist REST API token
 *   The following Python packages:
     *   requests
